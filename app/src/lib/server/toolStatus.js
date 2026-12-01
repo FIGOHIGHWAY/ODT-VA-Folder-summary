@@ -119,6 +119,11 @@ async function checkNuclei() {
 			s.state = 'warn';
 			s.notes.push('เข้าเครื่องได้ แต่เรียกคำสั่ง nuclei ไม่ได้');
 		}
+		const tpl = out.match(/^TPLVER (\S+)/m)?.[1] ?? null;
+		const tplLatest = out.match(/^TPLLATEST (\S+)/m)?.[1] ?? null;
+		if (tpl) {
+			s.facts.push({ label: 'Template', value: tplLatest && tplLatest !== tpl ? `${tpl} (มีใหม่ ${tplLatest})` : tpl });
+		}
 	} catch (e) {
 		s.state = 'down';
 		s.notes.push(`SSH เข้าเครื่องไม่ได้: ${errText(e)}`);

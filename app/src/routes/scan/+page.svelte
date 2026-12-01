@@ -75,6 +75,8 @@
 	onMount(() => {
 		loadToolStatus();
 		toolStatusTimer = setInterval(() => loadToolStatus(), 60_000);
+		// If a template update is already running (started elsewhere), resume polling.
+		loadTplStatus(true);
 	});
 
 	// ---- Live status sidebar ----------------------------------------------
@@ -97,6 +99,7 @@
 	onDestroy(() => {
 		if (refreshTimer) clearInterval(refreshTimer);
 		if (toolStatusTimer) clearInterval(toolStatusTimer);
+		stopTplPoll();
 		stopOpenvasPoll();
 		stopZapPoll();
 		stopNucleiPoll();
@@ -385,6 +388,43 @@
 	let nucleiAdvancedOpen = $state(false);
 	const nucleiParsed = $derived(parseNucleiTargets(nucleiTarget, nucleiHostHeader.trim().toLowerCase() || null));
 	const nucleiPairCount = $derived(nucleiParsed.groups.filter((g) => g.hostHeader).length);
+
+	// ---- Nuclei template update -------------------------------------------
+	/** @type {any} */
+	let tplUpdate = $state(null);
+	let tplPollTimer = null;
+
+	function stopTplPoll() {
+		if (tplPollTimer) clearTimeout(tplPollTimer);
+		tplPollTimer = null;
+	}
+
+	async function loadTplStatus(poll = false) {
+		try {
+			const res = await fetch('/api/nuclei/templates/update');
+			if (res.ok) tplUpdate = await res.json();
+		} catch {
+			// best effort — the panel just won't refresh this tick
+		}
+		if (poll && tplUpdate?.status === 'running') {
+			tplPollTimer = setTimeout(() => loadTplStatus(true), 5000);
+		} else {
+			stopTplPoll();
+			if (tplUpdate?.status === 'done') loadToolStatus(true);
+		}
+	}
+
+	async function updateTemplates() {
+		stopTplPoll();
+		try {
+			const res = await fetch('/api/nuclei/templates/update', { method: 'POST' });
+			tplUpdate = await res.json();
+			if (!res.ok) return;
+			loadTplStatus(true);
+		} catch (err) {
+			tplUpdate = { status: 'error', error: err instanceof Error ? err.message : String(err) };
+		}
+	}
 
 	function stopNucleiPoll() {
 		if (nucleiPollTimer) clearTimeout(nucleiPollTimer);
@@ -820,6 +860,25 @@
 						ตรวจช่องโหว่ที่รู้จักด้วย template ใส่ CVE ID เพื่อตรวจตัวเดียว หรือเว้นว่างเพื่อตรวจทั้งชุด
 						ผลนำเข้าระบบอัตโนมัติเมื่อเสร็จ
 					</p>
+					<div class="tpl-row">
+						<div class="tpl-info">
+							<span>ชุด template</span>
+							<b>{vmById.nuclei?.facts?.find((f) => f.label === 'Template')?.value ?? '—'}</b>
+						</div>
+						<span class="spacer"></span>
+						{#if tplUpdate?.status === 'running'}
+							<span class="pill run">⏳ กำลังอัปเดต template…</span>
+						{:else}
+							<button type="button" class="button" onclick={updateTemplates}>⬆️ อัปเดต template</button>
+						{/if}
+					</div>
+					{#if tplUpdate?.status === 'done' && tplUpdate.summary}
+						<div class="tpl-note ok">
+							✓ อัปเดตเป็น {tplUpdate.version ?? 'ชุดล่าสุด'} แล้ว · เพิ่ม {tplUpdate.summary.added} แก้ไข {tplUpdate.summary.modified} ลบ {tplUpdate.summary.removed}
+						</div>
+					{:else if tplUpdate?.status === 'error'}
+						<div class="tpl-note err">อัปเดตไม่สำเร็จ: {tplUpdate.error}</div>
+					{/if}
 					<label class="field" for="nuclei-target">
 						เป้าหมาย
 						<span class="count">
@@ -1514,6 +1573,40 @@
 	}
 	.pairs .arrow {
 		color: var(--muted);
+	}
+	.tpl-row {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg);
+	}
+	.tpl-info {
+		display: flex;
+		flex-direction: column;
+		line-height: 1.2;
+	}
+	.tpl-info span {
+		font-size: 0.72rem;
+		color: var(--muted);
+	}
+	.tpl-info b {
+		font-size: 0.82rem;
+	}
+	.tpl-note {
+		font-size: 0.78rem;
+		padding: 0.4rem 0.6rem;
+		border-radius: 6px;
+	}
+	.tpl-note.ok {
+		background: #16321f;
+		color: #8be3a6;
+	}
+	.tpl-note.err {
+		background: #3a1a1a;
+		color: #f19a9a;
 	}
 	details.adv {
 		border: 1px dashed var(--border);

@@ -189,8 +189,12 @@ export function startScan(groups, cveId, onFinish) {
  */
 export function getNucleiHealth() {
 	const { host, user, keyPath } = config();
+	const cfg = '$HOME/.config/nuclei/.templates-config.json';
 	const remote = [
 		`echo "VER $(nuclei -version 2>&1 | grep -oiE 'v[0-9]+\\.[0-9]+\\.[0-9]+' | head -1)"`,
+		// Installed and newest-known template versions, for the update button.
+		`echo "TPLVER $(grep -oE '\\"nuclei-templates-version\\":\\"[^\\"]*' ${cfg} 2>/dev/null | cut -d'\\"' -f4)"`,
+		`echo "TPLLATEST $(grep -oE '\\"nuclei-templates-latest-version\\":\\"[^\\"]*' ${cfg} 2>/dev/null | cut -d'\\"' -f4)"`,
 		'echo "DISK $(df -P / | tail -1)"',
 		'echo "CPU $(nproc)"',
 		'echo "MEM $(free -m | sed -n 2p)"'
@@ -220,6 +224,91 @@ export function getNucleiHealth() {
 /** The VM nuclei runs on. */
 export function nucleiVmHost() {
 	return env.NUCLEI_SSH_HOST || null;
+}
+
+/**
+ * Updating the nuclei-templates set (what `nuclei -update-templates` does) is
+ * slow — the download from GitHub can take 10+ minutes from this VM — so it
+ * runs in the background and the page polls this state. One at a time.
+ * @type {{ status: 'idle'|'running'|'done'|'error', startedAt: number|null, finishedAt: number|null, by: string|null, version: string|null, summary: {added:number,modified:number,removed:number}|null, error: string|null }}
+ */
+let templateUpdate = {
+	status: 'idle',
+	startedAt: null,
+	finishedAt: null,
+	by: null,
+	version: null,
+	summary: null,
+	error: null
+};
+
+/** Parse the changelog line nuclei prints: numbers under TOTAL/ADDED/MODIFIED/REMOVED. */
+export function parseTemplateUpdateOutput(out) {
+	const text = String(out ?? '');
+	const version = text.match(/nuclei-templates\s+\(?(v[\d.]+)\)?/i)?.[1] ?? null;
+	// The summary row is "│ 4906  │ 451   │ 4454     │ 1       │" (total, added, modified, removed).
+	let summary = null;
+	for (const line of text.split('\n')) {
+		const nums = line.match(/\d+/g);
+		if (line.includes('│') && nums && nums.length === 4) {
+			summary = { added: Number(nums[1]), modified: Number(nums[2]), removed: Number(nums[3]) };
+		}
+	}
+	if (/No new updates found/i.test(text) && !summary) summary = { added: 0, modified: 0, removed: 0 };
+	return { version, summary };
+}
+
+/** Current template-update state (never consumes it). */
+export function getTemplateUpdateStatus() {
+	return { ...templateUpdate };
+}
+
+/**
+ * Start `nuclei -update-templates` on the VM in the background. Returns the
+ * state immediately; poll getTemplateUpdateStatus(). No-op (returns the live
+ * state) if an update is already running.
+ * @param {string|null} by who pressed the button, for the status line
+ */
+export function startTemplateUpdate(by = null) {
+	if (templateUpdate.status === 'running') return getTemplateUpdateStatus();
+	const { host, user, keyPath } = config(); // throws if SSH isn't configured
+	templateUpdate = { status: 'running', startedAt: Date.now(), finishedAt: null, by, version: null, summary: null, error: null };
+
+	const ssh = spawn(
+		'ssh',
+		['-i', keyPath, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', `${user}@${host}`, 'nuclei -update-templates'],
+		{ stdio: ['ignore', 'pipe', 'pipe'] }
+	);
+	let out = '';
+	let err = '';
+	// Generous cap: a full refresh from GitHub is slow from this VM.
+	const timer = setTimeout(() => ssh.kill(), 20 * 60 * 1000);
+	ssh.stdout.on('data', (d) => (out += d.toString('utf-8')));
+	ssh.stderr.on('data', (d) => (err += d.toString('utf-8')));
+	ssh.on('close', (code) => {
+		clearTimeout(timer);
+		// nuclei prints the changelog to stderr, so fold both streams in.
+		const { version, summary } = parseTemplateUpdateOutput(`${out}\n${err}`);
+		if (code === 0) {
+			templateUpdate = { status: 'done', startedAt: templateUpdate.startedAt, finishedAt: Date.now(), by, version, summary, error: null };
+		} else {
+			templateUpdate = {
+				status: 'error',
+				startedAt: templateUpdate.startedAt,
+				finishedAt: Date.now(),
+				by,
+				version: null,
+				summary: null,
+				error: (err || out || `ssh exited with code ${code}`).trim().slice(0, 300)
+			};
+		}
+	});
+	ssh.on('error', (e) => {
+		clearTimeout(timer);
+		templateUpdate = { status: 'error', startedAt: templateUpdate.startedAt, finishedAt: Date.now(), by, version: null, summary: null, error: e.message };
+	});
+
+	return getTemplateUpdateStatus();
 }
 
 /** Only allow characters safe to embed unquoted-adjacent in the remote command; wrap the rest in single quotes. */
