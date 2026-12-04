@@ -83,6 +83,15 @@
 	const runningJobs = $derived(data.jobs.filter((j) => j.status === 'running'));
 	const recentJobs = $derived(data.jobs.filter((j) => j.status !== 'running').slice(0, 6));
 	let showHistory = $state(false);
+	/** @type {'all'|'service'|'user'} */
+	let historyFilter = $state('all');
+	const isServiceJob = (j) => typeof j.created_by === 'string' && j.created_by.startsWith('svc:');
+	const filteredJobs = $derived(
+		data.jobs.filter((j) =>
+			historyFilter === 'service' ? isServiceJob(j) : historyFilter === 'user' ? !isServiceJob(j) : true
+		)
+	);
+	const serviceJobCount = $derived(data.jobs.filter(isServiceJob).length);
 
 	// Refresh the sidebar every 5s while anything is running, so scans started
 	// earlier (or by someone else) show live progress without a manual reload.
@@ -1088,8 +1097,17 @@
 		<section class="panel">
 			<div class="panel-head">
 				<h2>📋 ประวัติการสั่งสแกน</h2>
+				<div class="hist-filter">
+					<button type="button" class="chip" class:on={historyFilter === 'all'} onclick={() => (historyFilter = 'all')}>ทั้งหมด ({data.jobs.length})</button>
+					<button type="button" class="chip" class:on={historyFilter === 'service'} onclick={() => (historyFilter = 'service')}>Service API ({serviceJobCount})</button>
+					<button type="button" class="chip" class:on={historyFilter === 'user'} onclick={() => (historyFilter = 'user')}>คนในระบบ</button>
+				</div>
+				<span class="spacer"></span>
 				<button type="button" class="button" onclick={() => invalidateAll()}>🔄 รีเฟรช</button>
 			</div>
+			{#if historyFilter !== 'all' && filteredJobs.length === 0}
+				<p class="empty">ไม่มีงานในกลุ่มนี้ใน 30 งานล่าสุด</p>
+			{/if}
 			<div class="table-wrap">
 				<table class="jobs-table">
 					<thead>
@@ -1103,7 +1121,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each data.jobs as job (job.id)}
+						{#each filteredJobs as job (job.id)}
 							<tr>
 								<td>{TOOL_LABEL[job.tool] ?? job.tool}{job.extra ? ` (${job.extra})` : ''}</td>
 								<td class="mono">
@@ -1573,6 +1591,31 @@
 	}
 	.pairs .arrow {
 		color: var(--muted);
+	}
+	.hist-filter {
+		display: flex;
+		gap: 0.3rem;
+		flex-wrap: wrap;
+	}
+	.chip {
+		font: inherit;
+		font-size: 0.76rem;
+		padding: 0.2rem 0.6rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--bg);
+		color: var(--muted);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.chip:hover {
+		border-color: var(--accent);
+	}
+	.chip.on {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: var(--bg);
+		font-weight: 600;
 	}
 	.tpl-row {
 		display: flex;
