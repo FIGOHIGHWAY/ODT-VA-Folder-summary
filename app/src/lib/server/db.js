@@ -946,8 +946,14 @@ export async function getReportMeta(reportId) {
 }
 
 export async function listFindingsForReport(reportId) {
+	// Only the columns the PDF export reads (group-by-title + network summary +
+	// false-positive filter). SELECT f.* pulled heavy columns (raw payloads,
+	// descriptions) the PDF never uses, which blew up memory on 10k-finding
+	// reports. Add a column here if a new consumer of this function needs it.
 	const { rows } = await pool.query(
-		`SELECT f.*, ${TRIAGE_COLUMNS}
+		`SELECT f.title, f.title_key, f.severity, f.target, f.affected_url_or_port,
+		        f.cve, f.cvss_score, f.solution, f.source_tool, f.confidence,
+		        ${TRIAGE_COLUMNS}
 		 FROM findings f
 		 JOIN reports r ON r.id = f.report_id
 		 ${TRIAGE_JOIN}
