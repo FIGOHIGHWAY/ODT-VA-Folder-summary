@@ -5,14 +5,9 @@
 	import TriagePanel from '$lib/TriagePanel.svelte';
 	import HostLabel from '$lib/HostLabel.svelte';
 	import { buildHostIndex } from '$lib/hostRegistry.js';
-	import { needsReviewReason } from '$lib/triage.js';
-
 	const hostIndex = $derived(buildHostIndex(data.hosts ?? []));
 
 	let { data } = $props();
-
-	const SEV_RANK = { critical: 5, high: 4, medium: 3, low: 2, info: 1, informational: 1 };
-	const sevRank = (s) => SEV_RANK[(s ?? '').toLowerCase()] ?? 0;
 
 	/** triage decisions made on this page, keyed by `${domain}|${title_key}` */
 	let triageUpdates = $state({});
@@ -21,53 +16,16 @@
 		triageUpdates = { ...triageUpdates, [`${domain}|${titleKey}`]: triage };
 	}
 
-	// Findings with any triage decision made on this page merged in.
-	const findings = $derived(
-		data.findings.map((f) => {
-			const update = triageUpdates[`${f.triage_domain}|${f.title_key}`];
-			return update ? { ...f, ...update } : f;
+	// The server already groups findings (one row per vulnerability title) and
+	// caps each group's instances, so the browser never receives a 10k-row
+	// report. Here we only merge in triage decisions made on this page, keyed by
+	// the same `${domain}|${title_key}` the group uses.
+	const groups = $derived(
+		data.groups.map((g) => {
+			const update = triageUpdates[g.key];
+			return update ? { ...g, ...update } : g;
 		})
 	);
-
-	// One row per vulnerability title (findings.title_key). A single ZAP scan can
-	// report the same issue on thousands of URLs, and triage is keyed by title
-	// anyway — so rendering every instance both froze the browser and buried the
-	// 15 real issues. Instances are kept behind the row's expander.
-	const groups = $derived(buildGroups(findings));
-
-	function buildGroups(list) {
-		/** @type {Map<string, any>} */
-		const map = new Map();
-		for (const f of list) {
-			const key = `${f.triage_domain}|${f.title_key}`;
-			let g = map.get(key);
-			if (!g) {
-				g = {
-					key,
-					title: f.title,
-					title_key: f.title_key,
-					triage_domain: f.triage_domain,
-					triage_status: f.triage_status,
-					triage_reason: f.triage_reason,
-					severity: f.severity,
-					identifier: f.identifier,
-					cvss_score: f.cvss_score,
-					cve: f.cve,
-					needsReview: false,
-					instances: []
-				};
-				map.set(key, g);
-			}
-			g.instances.push(f);
-			if (sevRank(f.severity) > sevRank(g.severity)) g.severity = f.severity;
-			if ((Number(f.cvss_score) || 0) > (Number(g.cvss_score) || 0)) g.cvss_score = f.cvss_score;
-			if (f.cve && !g.cve) g.cve = f.cve;
-			if (needsReviewReason(f)) g.needsReview = true;
-		}
-		return [...map.values()].sort(
-			(a, b) => sevRank(b.severity) - sevRank(a.severity) || b.instances.length - a.instances.length
-		);
-	}
 
 	/** A representative finding object carrying a group's aggregated fields. */
 	function rep(g) {
@@ -91,13 +49,13 @@
 	const visibleGroups = $derived(groups.filter(FILTERS.find((x) => x.key === filterKey).match));
 	const countFor = (key) => groups.filter(FILTERS.find((x) => x.key === key).match).length;
 	const falsePositiveCount = $derived(countFor('false_positive'));
-	const totalInstances = $derived(findings.length);
+	const totalInstances = $derived(data.totalInstances);
 
 	/** @type {Set<string>} group keys currently expanded */
 	let expanded = $state(new Set());
 	/** lazily-fetched full detail of each group's representative, keyed by finding id */
 	let details = $state({});
-	const MAX_INSTANCES_SHOWN = 300;
+	const MAX_INSTANCES_SHOWN = data.instanceCap;
 
 	async function toggle(g) {
 		const next = new Set(expanded);
@@ -235,7 +193,7 @@
 	{/if}
 
 	<div class="panel">
-		{#if data.findings.length === 0}
+		{#if data.groups.length === 0}
 			<div class="empty">
 				<div>
 					✅ สแกน{#if data.meta.scan_target}
@@ -293,8 +251,8 @@
 								<td class="mono">{g.identifier}</td>
 								<td>{g.title}<TriageBadge finding={r} /></td>
 								<td class="mono" style="max-width:260px;word-break:break-word">
-									{#if g.instances.length > 1}
-										<span class="count-badge">{g.instances.length.toLocaleString()} จุด</span>
+									{#if g.instanceCount > 1}
+										<span class="count-badge">{g.instanceCount.toLocaleString()} จุด</span>
 									{:else}
 										{g.instances[0].affected_url_or_port ?? g.instances[0].target ?? ''}<HostLabel
 											finding={g.instances[0]}
@@ -316,19 +274,19 @@
 										{:else}
 											<p class="loading">กำลังโหลดรายละเอียด…</p>
 										{/if}
-										{#if g.instances.length > 1}
+										{#if g.instanceCount > 1}
 											<div class="instances">
 												<div class="instances-h">
-													จุดที่พบทั้งหมด ({g.instances.length.toLocaleString()})
+													จุดที่พบทั้งหมด ({g.instanceCount.toLocaleString()})
 												</div>
 												<ul>
 													{#each g.instances.slice(0, MAX_INSTANCES_SHOWN) as inst (inst.id)}
 														<li class="mono">{inst.affected_url_or_port ?? inst.target ?? '—'}</li>
 													{/each}
 												</ul>
-												{#if g.instances.length > MAX_INSTANCES_SHOWN}
+												{#if g.instanceCount > MAX_INSTANCES_SHOWN}
 													<div class="instances-more">
-														…และอีก {(g.instances.length - MAX_INSTANCES_SHOWN).toLocaleString()} รายการ
+														…และอีก {(g.instanceCount - MAX_INSTANCES_SHOWN).toLocaleString()} รายการ
 														(ดูครบในไฟล์ PDF/ต้นฉบับ)
 													</div>
 												{/if}
