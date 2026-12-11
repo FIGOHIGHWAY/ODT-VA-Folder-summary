@@ -51,6 +51,23 @@
 	const falsePositiveCount = $derived(countFor('false_positive'));
 	const totalInstances = $derived(data.totalInstances);
 
+	// Paginate the groups table so a report with thousands of distinct titles
+	// (e.g. a Nuclei run that matches many different CVEs) doesn't render
+	// thousands of rows at once.
+	const PAGE_SIZE = 50;
+	let page = $state(1);
+	const pageCount = $derived(Math.max(1, Math.ceil(visibleGroups.length / PAGE_SIZE)));
+	const pageStart = $derived((page - 1) * PAGE_SIZE);
+	const pagedGroups = $derived(visibleGroups.slice(pageStart, pageStart + PAGE_SIZE));
+	// Snap back into range when a filter shrinks the list below the current page.
+	$effect(() => {
+		if (page > pageCount) page = pageCount;
+	});
+	function setFilter(key) {
+		filterKey = key;
+		page = 1;
+	}
+
 	/** @type {Set<string>} group keys currently expanded */
 	let expanded = $state(new Set());
 	/** lazily-fetched full detail of each group's representative, keyed by finding id */
@@ -217,7 +234,7 @@
 						type="button"
 						class="chip"
 						class:active={filterKey === fl.key}
-						onclick={() => (filterKey = fl.key)}>{fl.label} ({countFor(fl.key)})</button
+						onclick={() => setFilter(fl.key)}>{fl.label} ({countFor(fl.key)})</button
 					>
 				{/each}
 			</div>
@@ -235,7 +252,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each visibleGroups as g (g.key)}
+						{#each pagedGroups as g (g.key)}
 							{@const isOpen = expanded.has(g.key)}
 							{@const r = rep(g)}
 							<tr
@@ -299,6 +316,21 @@
 					</tbody>
 				</table>
 			</div>
+			{#if visibleGroups.length > PAGE_SIZE}
+				<div class="pager">
+					<span class="pager-info">
+						แสดง {(pageStart + 1).toLocaleString()}–{Math.min(pageStart + PAGE_SIZE, visibleGroups.length).toLocaleString()}
+						จาก {visibleGroups.length.toLocaleString()} หัวข้อ
+					</span>
+					<span class="pager-ctrl">
+						<button type="button" class="chip" disabled={page <= 1} onclick={() => (page = 1)}>« แรก</button>
+						<button type="button" class="chip" disabled={page <= 1} onclick={() => (page -= 1)}>‹ ก่อนหน้า</button>
+						<span class="pager-pos">หน้า {page} / {pageCount}</span>
+						<button type="button" class="chip" disabled={page >= pageCount} onclick={() => (page += 1)}>ถัดไป ›</button>
+						<button type="button" class="chip" disabled={page >= pageCount} onclick={() => (page = pageCount)}>สุดท้าย »</button>
+					</span>
+				</div>
+			{/if}
 		{/if}
 	</div>
 </div>
@@ -385,6 +417,35 @@
 		background: var(--accent);
 		border-color: var(--accent);
 		color: #fff;
+	}
+	.chip:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.pager {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		margin-top: 0.8rem;
+	}
+	.pager-info {
+		font-size: 0.82rem;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.pager-ctrl {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		flex-wrap: wrap;
+	}
+	.pager-pos {
+		font-size: 0.8rem;
+		color: var(--muted);
+		padding: 0 0.3rem;
+		font-variant-numeric: tabular-nums;
 	}
 	.finding-row:hover td {
 		background: rgba(37, 99, 235, 0.06);
